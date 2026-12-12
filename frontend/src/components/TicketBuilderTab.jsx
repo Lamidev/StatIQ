@@ -4,6 +4,7 @@ import {
   generateSportyBetCode, 
   generateVerifiedBookingCode, 
   buildAiTicket, 
+  buildFirstHalfOver05Ticket,
   lockTrackedTicket, 
   fetchTodaysSportybetGames, 
   mergeMasterTicket, 
@@ -177,7 +178,39 @@ export const formatCompetitionWithCountry = (comp, country) => {
 };
 
 export default function TicketBuilderTab() {
-  const [builderMode, setBuilderMode] = useState("TODAY_GAMES"); // "TODAY_GAMES", "ACCUMULATOR", or "ROLLOVER"
+  const [builderMode, setBuilderMode] = useState("TODAY_GAMES"); // "TODAY_GAMES", "ACCUMULATOR", "ROLLOVER", "SHORTLIST", or "FIRST_HALF"
+
+  // On-Demand 1st Half Over 0.5 Builder State
+  const [fhPreset, setFhPreset] = useState("SAFE_5");
+  const [fhWindow, setFhWindow] = useState("TODAY");
+  const [fhEnglishOnly, setFhEnglishOnly] = useState(false);
+  const [fhLoading, setFhLoading] = useState(false);
+  const [fhError, setFhError] = useState(null);
+  const [fhResult, setFhResult] = useState(null);
+  const [fhCopied, setFhCopied] = useState(false);
+
+  const handleBuildFirstHalf = async (reshuffle = false) => {
+    setFhLoading(true);
+    setFhError(null);
+    try {
+      const res = await buildFirstHalfOver05Ticket({
+        preset: fhPreset,
+        date_window: fhWindow,
+        english_only: fhEnglishOnly,
+        reshuffle_seed: reshuffle ? Date.now() : null,
+      });
+      if (!res || res.status !== "SUCCESS" || !res.ticket?.approved_legs?.length) {
+        setFhError(res?.message || "No qualifying 1st Half Over 0.5 fixtures found for this window.");
+        setFhResult(null);
+      } else {
+        setFhResult(res.ticket);
+      }
+    } catch (e) {
+      setFhError("Failed to contact 1H Over 0.5 builder. Ensure backend is running.");
+    } finally {
+      setFhLoading(false);
+    }
+  };
 
   // Standard Accumulator State
   const [leagueScope, setLeagueScope] = useState("MULTI");
@@ -1713,7 +1746,7 @@ Slovakia vs Moldova`;
       </div>
 
       {/* Mode Selector Tabs */}
-      <div className="bg-slate-100 p-1 sm:p-1.5 rounded-xl sm:rounded-2xl grid grid-cols-2 sm:grid-cols-4 gap-1 shadow-inner">
+      <div className="bg-slate-100 p-1 sm:p-1.5 rounded-xl sm:rounded-2xl grid grid-cols-2 sm:grid-cols-5 gap-1 shadow-inner">
         <button
           onClick={() => setBuilderMode("TODAY_GAMES")}
           className={`py-2.5 sm:py-3 px-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-extrabold transition-all flex items-center justify-center space-x-1 sm:space-x-1.5 ${
@@ -1772,7 +1805,220 @@ Slovakia vs Moldova`;
             Smart
           </span>
         </button>
+
+        <button
+          onClick={() => setBuilderMode("FIRST_HALF")}
+          className={`py-2.5 sm:py-3 px-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-extrabold transition-all flex items-center justify-center space-x-1 sm:space-x-1.5 ${
+            builderMode === "FIRST_HALF"
+              ? "bg-white text-slate-900 shadow-sm"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <Flame className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+          <span className="truncate">1H Over 0.5</span>
+          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+            New
+          </span>
+        </button>
       </div>
+
+      {/* MODE 5: ON-DEMAND 1ST HALF OVER 0.5 GOALS BUILDER */}
+      {builderMode === "FIRST_HALF" && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-rose-500" />
+                  1st Half Over 0.5 Goals Scanner
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Scans live SportyBet Market 68 odds, prioritizing high-1H-goal leagues (England pyramid, FA Cup, Netherlands, Nordic, Germany) while blocking cagey low-1H leagues.
+                </p>
+              </div>
+            </div>
+
+            {/* Preset Tier Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {[
+                { key: "SAFE_5", title: "Safe ~5 Odds", sub: "5–6 top-ranked legs · ~25–30% hit rate", badge: "Core" },
+                { key: "VALUE_10", title: "Value ~10 Odds", sub: "8–9 legs · Best risk/reward balance", badge: "Sweet Spot" },
+                { key: "LONGSHOT_15", title: "15-Game Long Shot", sub: "12–15 legs · ~30–75+ odds lotto", badge: "High Odds" },
+              ].map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => setFhPreset(p.key)}
+                  className={`text-left p-3 rounded-xl border transition-all ${
+                    fhPreset === p.key
+                      ? "border-rose-500 bg-rose-50/70 ring-2 ring-rose-200"
+                      : "border-slate-200 hover:border-slate-300 bg-slate-50/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900">{p.title}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">
+                      {p.badge}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">{p.sub}</p>
+                </button>
+              ))}
+            </div>
+
+            {/* Window + England Filter + Action Buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {["TODAY", "NEXT_24H", "WEEKEND", "NEXT_7D"].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setFhWindow(w)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                      fhWindow === w
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                    }`}
+                  >
+                    {w.replace("_", " ")}
+                  </button>
+                ))}
+
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fhEnglishOnly}
+                    onChange={(e) => setFhEnglishOnly(e.target.checked)}
+                    className="rounded text-rose-600 focus:ring-rose-500"
+                  />
+                  England / UK Only
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {fhResult && (
+                  <button
+                    type="button"
+                    disabled={fhLoading}
+                    onClick={() => handleBuildFirstHalf(true)}
+                    className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${fhLoading ? "animate-spin" : ""}`} />
+                    Reshuffle
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={fhLoading}
+                  onClick={() => handleBuildFirstHalf(false)}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-orange-600 text-white text-xs font-black shadow-sm hover:from-rose-700 hover:to-orange-700 flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  {fhLoading ? "Scanning Market 68..." : "Build 1H Over 0.5 Slip"}
+                </button>
+              </div>
+            </div>
+
+            {fhError && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{fhError}</span>
+              </div>
+            )}
+          </div>
+
+          {fhResult && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-4 sm:p-5 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <div className="text-xs uppercase tracking-wider text-rose-400 font-black">
+                    {fhResult.title}
+                  </div>
+                  <div className="flex items-center gap-4 mt-1">
+                    <span className="text-2xl font-black text-emerald-400">
+                      {Number(fhResult.accumulated_odds || 0).toFixed(2)}x
+                    </span>
+                    <span className="text-xs text-slate-300">
+                      {fhResult.approved_legs?.length || 0} Legs · Model Est. {(Number(fhResult.combined_probability || 0) * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+
+                {fhResult.booking_code && (
+                  <div className="flex items-center gap-2">
+                    <div className="px-3 py-1.5 rounded-lg bg-white/10 border border-white/20 font-mono text-sm font-black tracking-wider">
+                      {fhResult.booking_code}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(fhResult.booking_code);
+                        setFhCopied(true);
+                        setTimeout(() => setFhCopied(false), 2000);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+                    >
+                      {fhCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {fhCopied ? "Copied" : "Copy"}
+                    </button>
+                    {fhResult.share_url && (
+                      <a
+                        href={fhResult.share_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {fhResult.notice && (
+                <div className="px-4 py-2 bg-amber-50 border-b border-amber-100 text-[11px] font-semibold text-amber-800">
+                  {fhResult.notice}
+                </div>
+              )}
+
+              <div className="divide-y divide-slate-100">
+                {(fhResult.approved_legs || []).map((leg, idx) => (
+                  <div key={`${leg.event_id}-${idx}`} className="p-3.5 sm:px-5 flex items-center justify-between gap-3 hover:bg-slate-50/70">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-xs font-black text-slate-900 truncate">
+                          {leg.home_team} vs {leg.away_team}
+                        </span>
+                        {leg.league_1h_tier === "TIER_1_1H_ELITE" && (
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                            Tier 1 1H
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
+                        <span>{leg.competition}{leg.country ? ` (${leg.country})` : ""}</span>
+                        {leg.tactical_reason && <span className="text-slate-400">· {leg.tactical_reason}</span>}
+                      </div>
+                    </div>
+                    <div className="text-right flex-shrink-0">
+                      <div className="text-xs font-black text-emerald-700">
+                        1H Over 0.5 @ {Number(leg.odds || leg.estimated_odds || 0).toFixed(2)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-semibold">
+                        Model {Math.round(Number(leg.model_probability || 0) * 100)}%
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* MODE 1: TODAY'S SPORTYBET LIVE GAMES BROWSER */}
       {builderMode === "TODAY_GAMES" && (() => {

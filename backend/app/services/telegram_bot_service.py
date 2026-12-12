@@ -923,6 +923,156 @@ class StatIQTelegramBot:
             logger.error(f"[TelegramBot] Dispatch error: {e}", exc_info=True)
             self.send_message(chat_id, f"❌ <b>Error:</b> Dispatch failed ({_esc(str(e))}).")
 
+    def handle_first_half_command(self, chat_id: int | str, text: str):
+        """
+        On-demand 1st Half Over 0.5 Goals Scanner (SportyBet Market 68) — command-only, no extra buttons.
+        Examples:
+          /1h                -> 5x odds
+          /1h 10             -> 10x odds
+          /1h 50             -> 50x odds
+          /1h 15g            -> 15 games (or '/1h 15 games')
+          /1h 5 10 50        -> Zero-Overlap 3 slips (5x, 10x, 50x)
+          /1h trio           -> Zero-Overlap 3 slips (5x, 10x, 50x)
+          Modifiers: eng, weekend, 24h, 7d
+        """
+        self.send_chat_action(chat_id, "typing")
+        low = (text or "").strip().lower()
+        args_str = low.split(" ", 1)[1] if " " in low else ""
+        english_only = any(k in args_str for k in ["eng", "england", "uk"])
+        date_window = "WEEKEND" if "weekend" in args_str else ("NEXT_24H" if "24h" in args_str else ("NEXT_7D" if "7d" in args_str else "TODAY"))
+
+        # Check for games mode (e.g., '/1h 15g' or '/1h 15 games')
+        games_match = re.search(r"\b(\d+)\s*(?:g|games|game|legs|leg)\b", args_str)
+        # Extract standalone numbers (excluding 24 in 24h and 7 in 7d)
+        cleaned_args = re.sub(r"\b(?:24h|7d)\b", "", args_str)
+        nums = [float(n) for n in re.findall(r"\b(\d+\.?\d*)\b", cleaned_args)]
+
+        is_trio = ("trio" in args_str) or (len(nums) >= 2 and not games_match)
+
+        try:
+            from app.services.first_half_builder import FirstHalfOver05Builder
+
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+            if is_trio:
+                targets = nums[:4] if len(nums) >= 2 else [5.0, 10.0, 50.0]
+                t_label = " / ".join(f"{int(x) if x == int(x) else x}x" for x in targets)
+                self.send_message(
+                    chat_id,
+                    f"🔥 <b>StatIQ 1H Over 0.5 Zero-Overlap Portfolio ({t_label}):</b> "
+                    f"Scanning live SportyBet Market 68 odds ({date_window}{' · England Only' if english_only else ''})..."
+                )
+                try:
+                    res = loop.run_until_complete(
+                        FirstHalfOver05Builder.build_portfolio(
+                            targets=targets,
+                            date_window=date_window,
+                            english_only=english_only,
+                            reshuffle_seed=int(time.time()),
+                        )
+                    )
+                finally:
+                    loop.close()
+
+                if not res or res.get("status") != "SUCCESS" or not res.get("portfolio_tickets"):
+                    msg = res.get("message") if isinstance(res, dict) else "No qualifying 1H Over 0.5 fixtures found."
+                    self.send_message(chat_id, f"⚠️ <b>1H Over 0.5 Scanner:</b> {_esc(msg)}")
+                    return
+
+                for t in res["portfolio_tickets"]:
+                    legs = t.get("approved_legs", [])
+                    if not legs:
+                        continue
+                    lines = [
+                        f"🔥 <b>{_esc(t.get('title') or '1H Over 0.5 Slip')}</b> (Zero Overlap)",
+                        f"📊 <b>Total Odds:</b> <code>{t.get('accumulated_odds', 0):.2f}x</code> | <b>Legs:</b> {len(legs)}",
+                    ]
+                    if t.get("booking_code"):
+                        lines.append(f"🎫 <b>SportyBet Code:</b> <code>{_esc(t['booking_code'])}</code>")
+                    if t.get("share_url"):
+                        lines.append(f"🔗 <a href=\"{_esc(t['share_url'])}\">Load on SportyBet</a>")
+                    lines.append("")
+                    for idx, leg in enumerate(legs, 1):
+                        h = _esc(leg.get("home_team", "Home"))
+                        a = _esc(leg.get("away_team", "Away"))
+                        comp = _esc(leg.get("competition", ""))
+                        odd = float(leg.get("odds") or leg.get("estimated_odds") or 0.0)
+                        lines.append(f"{idx}. <b>{h} v {a}</b> ({comp}) — 1H O0.5 @ <b>{odd:.2f}</b>")
+                    self.send_message(chat_id, "\n".join(lines))
+                return
+
+            # Single-ticket mode (by games OR by target odds)
+            preset = "CUSTOM"
+            target_mode = "ODDS"
+            target_odds = 5.0
+            target_games = None
+
+            if games_match:
+                target_mode = "GAMES"
+                target_games = max(1, min(18, int(games_match.group(1))))
+                target_odds = None
+                req_desc = f"{target_games} games"
+            elif nums:
+                target_odds = max(1.5, nums[0])
+                req_desc = f"{int(target_odds) if target_odds == int(target_odds) else target_odds}x odds"
+            else:
+                preset = "SAFE_5"
+                target_odds = 5.0
+                req_desc = "5x odds"
+
+            self.send_message(
+                chat_id,
+                f"🔥 <b>StatIQ 1H Over 0.5 Scanner ({req_desc}):</b> Scanning live SportyBet Market 68 odds "
+                f"({date_window}{' · England Only' if english_only else ''})..."
+            )
+
+            try:
+                res = loop.run_until_complete(
+                    FirstHalfOver05Builder.build_ticket(
+                        preset=preset,
+                        target_mode=target_mode,
+                        target_odds=target_odds,
+                        target_games=target_games,
+                        date_window=date_window,
+                        english_only=english_only,
+                        reshuffle_seed=int(time.time()),
+                    )
+                )
+            finally:
+                loop.close()
+
+            if not res or res.get("status") != "SUCCESS" or not res.get("ticket", {}).get("approved_legs"):
+                msg = res.get("message") if isinstance(res, dict) else "No qualifying 1H Over 0.5 fixtures found."
+                self.send_message(chat_id, f"⚠️ <b>1H Over 0.5 Scanner:</b> {_esc(msg)}")
+                return
+
+            t = res["ticket"]
+            legs = t.get("approved_legs", [])
+            lines = [
+                f"🔥 <b>1H Over 0.5 · {req_desc.upper()} ({len(legs)} Legs)</b>",
+                f"📊 <b>Total Odds:</b> <code>{t.get('accumulated_odds', 0):.2f}x</code> | <b>Legs:</b> {len(legs)}",
+            ]
+            if t.get("booking_code"):
+                lines.append(f"🎫 <b>SportyBet Code:</b> <code>{_esc(t['booking_code'])}</code>")
+            if t.get("share_url"):
+                lines.append(f"🔗 <a href=\"{_esc(t['share_url'])}\">Load on SportyBet</a>")
+            lines.append("")
+
+            for idx, leg in enumerate(legs, 1):
+                h = _esc(leg.get("home_team", "Home"))
+                a = _esc(leg.get("away_team", "Away"))
+                comp = _esc(leg.get("competition", ""))
+                odd = float(leg.get("odds") or leg.get("estimated_odds") or 0.0)
+                mp = int(round(float(leg.get("model_probability") or 0.0) * 100))
+                lines.append(f"{idx}. <b>{h} v {a}</b> ({comp}) — 1H O0.5 @ <b>{odd:.2f}</b> ({mp}%)")
+
+            lines.append("\n💡 <i>Commands: /1h 5 · /1h 10 · /1h 50 · /1h 15g · /1h 5 10 50 (zero-overlap)</i>")
+            self.send_message(chat_id, "\n".join(lines))
+        except Exception as e:
+            logger.error(f"[TelegramBot] /1h error: {e}", exc_info=True)
+            self.send_message(chat_id, f"❌ <b>1H Over 0.5 Scanner Error:</b> {_esc(str(e))}")
+
     def handle_rollover_command(self, chat_id: int | str):
         """Generates and delivers today's Elite Rollover ticket on demand (1.50x - 1.65x across 2-3 banker games)."""
         self.send_chat_action(chat_id, "typing")
@@ -3054,7 +3204,7 @@ class StatIQTelegramBot:
         if any(low.startswith(p) for p in [
             "/games", "/matches", "/remove", "/trim", "/edit", "/upgrade",
             "games ", "matches ", "remove ", "trim ", "edit ", "upgrade ",
-            "/portfolio", "/split", "/permute", "/distribute", "/rollover", "/roll", "/challenge", "/ladder"
+            "/portfolio", "/split", "/permute", "/distribute", "/rollover", "/roll", "/challenge", "/ladder", "/1h", "/firsthalf"
         ]):
             return None
 
@@ -3213,6 +3363,11 @@ class StatIQTelegramBot:
         # 4. /rollover or /roll
         if text.startswith("/rollover") or text.startswith("/roll"):
             self.handle_rollover_command(chat_id)
+            return
+
+        # 4.1 On-demand 1st Half Over 0.5 Scanner: /1h [5|10|15] [eng] [weekend]
+        if any(text.lower().startswith(cmd) for cmd in ["/1h", "/firsthalf", "/1hover05"]):
+            self.handle_first_half_command(chat_id, text)
             return
 
         # 4a. Natural Multi-Ticket Intent Parser

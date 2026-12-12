@@ -556,6 +556,33 @@ export async function buildAiTicket(payload) {
   return { status: "ERROR" };
 }
 
+/**
+ * On-demand 1st Half Over 0.5 Goals Scanner & Builder (SportyBet Market 68).
+ */
+export async function buildFirstHalfOver05Ticket(payload) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const fullPayload = { reshuffle_seed: Date.now(), ...payload };
+    const res = await fetch(`${API_BASE_URL}/ai-ticket/build-1h-over05`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fullPayload),
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (res.ok) return await res.json();
+    return { status: "HTTP_ERROR", http_status: res.status };
+  } catch (err) {
+    clearTimeout(timer);
+    if (err.name === "AbortError") {
+      return { status: "TIMEOUT" };
+    }
+    console.error("1H Over 0.5 builder error:", err);
+  }
+  return { status: "ERROR" };
+}
+
 
 export async function fetchNotificationsList() {
 

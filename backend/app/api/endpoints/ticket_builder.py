@@ -2276,4 +2276,65 @@ async def build_from_custom_shortlist(req: ShortlistBuildRequest):
     }
 
 
+class BuildFirstHalfRequest(BaseModel):
+    preset: str = "SAFE_5"  # "SAFE_5", "VALUE_10", "LONGSHOT_15", or "CUSTOM"
+    target_odds: Optional[float] = None
+    target_games: Optional[int] = None
+    target_mode: Optional[str] = None  # "ODDS" or "GAMES"
+    date_window: str = "TODAY"  # "TODAY", "NEXT_24H", "WEEKEND", "NEXT_7D"
+    english_only: bool = False
+    min_odds: Optional[float] = None
+    max_odds: Optional[float] = None
+    reshuffle_seed: Optional[int] = None
+    generate_code: bool = True
+
+
+@router.post("/build-1h-over05")
+async def build_first_half_over05_ticket(req: BuildFirstHalfRequest):
+    """
+    On-demand 1st Half Over 0.5 Goals Scanner & Accumulator Builder (SportyBet Market 68).
+    Completely isolated from the core 5-Gate Pick Engine and Elite Rollover Engine.
+    """
+    from app.services.first_half_builder import FirstHalfOver05Builder
+
+    return await FirstHalfOver05Builder.build_ticket(
+        preset=req.preset,
+        target_odds=req.target_odds,
+        target_games=req.target_games,
+        target_mode=req.target_mode,
+        date_window=req.date_window,
+        english_only=req.english_only,
+        min_odds=req.min_odds,
+        max_odds=req.max_odds,
+        reshuffle_seed=req.reshuffle_seed,
+        generate_code=req.generate_code,
+    )
+
+
+class BuildFirstHalfPortfolioRequest(BaseModel):
+    targets: List[float] = [5.0, 10.0, 50.0]
+    date_window: str = "TODAY"
+    english_only: bool = False
+    reshuffle_seed: Optional[int] = None
+    generate_code: bool = True
+
+
+@router.post("/build-1h-trio")
+async def build_first_half_over05_trio(req: BuildFirstHalfPortfolioRequest):
+    """
+    On-demand ZERO-OVERLAP multi-slip 1st Half Over 0.5 Builder (e.g., 5x, 10x, 50x).
+    No match is shared across slips.
+    """
+    from app.services.first_half_builder import FirstHalfOver05Builder
+
+    return await FirstHalfOver05Builder.build_portfolio(
+        targets=req.targets,
+        date_window=req.date_window,
+        english_only=req.english_only,
+        reshuffle_seed=req.reshuffle_seed,
+        generate_code=req.generate_code,
+    )
+
+
+
 
