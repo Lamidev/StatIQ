@@ -41,7 +41,6 @@ TIER_1_1H_LEAGUES = [
     ("ENGLAND", "PREMIER LEAGUE"),
     ("ENGLAND", "FA CUP"),
     ("ENGLAND", "EFL CUP"),
-    ("ENGLAND", "FA TROPHY"),
     # Netherlands (consistently top global 1H Over 0.5 leagues)
     ("NETHERLANDS", "EERSTE DIVISIE"),
     ("NETHERLANDS", "TWEEDE DIVISIE"),
@@ -385,8 +384,9 @@ class FirstHalfOver05Builder:
         inspect_pool = pre_candidates[:max_inspect]
 
         # 3. Extract real Market 68 (1st Half Over 0.5) odds — fetch event details concurrently only if missing
+        import os
         client = SportyBetClient(region="ng", timeout=4.0)
-        sem = asyncio.Semaphore(14)
+        sem = asyncio.Semaphore(6 if os.name != "nt" else 14)
 
         async def _resolve_1h_market(item: Tuple[int, str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             league_score, tier_label, ev = item
@@ -664,8 +664,9 @@ class FirstHalfOver05Builder:
         max_inspect = min(len(pre_candidates), max(65, total_est_legs * 2 + 15))
         inspect_pool = pre_candidates[:max_inspect]
 
+        import os
         client = SportyBetClient(region="ng", timeout=4.0)
-        sem = asyncio.Semaphore(16)
+        sem = asyncio.Semaphore(6 if os.name != "nt" else 16)
 
         async def _resolve_one(item: Tuple[int, str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             league_score, tier_label, ev = item
