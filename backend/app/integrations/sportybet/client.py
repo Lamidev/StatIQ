@@ -64,7 +64,12 @@ class SportyBetClient:
         curl_bin = shutil.which("curl")
         if not curl_bin:
             return None
-        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
+        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        )
         for attempt in range(1, 4):
             try:
                 cmd = [
@@ -134,7 +139,12 @@ class SportyBetClient:
         if tournament_id:
             payload["tournamentId"] = tournament_id
 
-        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
+        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        )
         if proxy_url:
             curl_data = self._curl_exec("POST", url, payload)
             if isinstance(curl_data, dict):
@@ -167,7 +177,12 @@ class SportyBetClient:
         Queries wapUpcomingEvents endpoint.
         """
         url = f"{self.BASE_URL}/{self.region}/factsCenter/wapUpcomingEvents?sportId={sport_id}&pageSize={page_size}"
-        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
+        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        )
         if proxy_url:
             curl_data = self._curl_exec("GET", url)
             if curl_data is not None:
@@ -208,17 +223,30 @@ class SportyBetClient:
 
     async def fetch_event_details(self, event_id: str) -> Dict[str, Any]:
         """
-        Fetches full detailed event payload with all deep markets from pcEventDetails or eventDetail.
+        Fetches full detailed event payload with all deep markets from SportyBet.
+        Automatically uses curl + SOCKS5/Tor proxy fallback when direct httpx is WAF-blocked (e.g. VPS).
         """
+        import asyncio
+
+        primary_url = f"{self.BASE_URL}/{self.region}/factsCenter/event?eventId={event_id}"
         urls = [
-            f"{self.BASE_URL}/{self.region}/factsCenter/event?eventId={event_id}",
+            primary_url,
             f"{self.BASE_URL}/{self.region}/factsCenter/pcEventDetails?eventId={event_id}",
             f"{self.BASE_URL}/{self.region}/factsCenter/eventDetail?eventId={event_id}",
         ]
+
+        # On Linux VPS with local Tor/SOCKS5 proxy, try curl+proxy directly first (avoids WAF timeouts)
+        if os.name != "nt" or os.getenv("SPORTYBET_PROXY"):
+            curl_data = await asyncio.to_thread(self._curl_exec, "GET", primary_url)
+            if isinstance(curl_data, dict) and curl_data:
+                return curl_data
+            elif isinstance(curl_data, list) and curl_data:
+                return curl_data[0]
+
         client = await self.get_async_client()
         for url in urls:
             try:
-                resp = await client.get(url, timeout=4.0)
+                resp = await client.get(url, timeout=3.5)
                 if resp.status_code == 200:
                     data = resp.json()
                     if data.get("bizCode") == 10000:
@@ -229,6 +257,13 @@ class SportyBetClient:
                             return payload[0]
             except Exception as e:
                 logger.debug(f"[SportyBetClient] fetch_event_details failed on {url}: {e}")
+
+        # Final curl fallback on any platform
+        curl_data = await asyncio.to_thread(self._curl_exec, "GET", primary_url)
+        if isinstance(curl_data, dict) and curl_data:
+            return curl_data
+        elif isinstance(curl_data, list) and curl_data:
+            return curl_data[0]
         return {}
 
     async def fetch_h2h_stats(self, event_id: str) -> Dict[str, Any]:

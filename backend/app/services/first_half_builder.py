@@ -272,7 +272,7 @@ def _filter_by_date_window(fixtures: List[Dict[str, Any]], date_window: str) -> 
     else:  # TODAY
         max_dt = now_utc + datetime.timedelta(hours=20)
 
-    min_dt = now_utc + datetime.timedelta(minutes=12)
+    min_dt = now_utc + datetime.timedelta(minutes=20)
     filtered = []
     for ev in fixtures:
         start_ms = ev.get("start_time_ms") or 0
