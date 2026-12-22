@@ -121,6 +121,20 @@ async def _fetch_live_event_intelligence(
         except Exception as e:
             logger.warning(f"[TicketReeditor] Intel fetch error for {clean_id}: {e}")
 
+        # VPS Tor/SOCKS5 curl fallback if direct httpx returned no markets (WAF-blocked)
+        if not markets:
+            try:
+                from app.integrations.sportybet.client import SportyBetClient
+                sb_c = SportyBetClient(region="ng", timeout=4.0)
+                try:
+                    details = await sb_c.fetch_event_details(clean_id)
+                finally:
+                    await sb_c.close()
+                if isinstance(details, dict):
+                    markets = details.get("markets") or details.get("market") or []
+            except Exception as e:
+                logger.debug(f"[TicketReeditor] Tor curl fallback note for {clean_id}: {e}")
+
     # Fetch SportyBet live H2H match history and scoring averages
     h2h_data = {}
     if clean_id and not clean_id.startswith("AUDIT_"):
@@ -306,6 +320,34 @@ async def _fetch_live_event_intelligence(
     found_elite_candidates.sort(key=lambda x: (x["probability"], x["odds"]), reverse=True)
     best_elite = found_elite_candidates[0] if found_elite_candidates else None
 
+    # Compute Market-Implied Dixon-Coles (lam_H, lam_A) & Fair Price Sheet from live markets
+    exp_h_final = float(m_probs.get("expected_home_goals", 1.4))
+    exp_a_final = float(m_probs.get("expected_away_goals", 1.2))
+    fair_sheet = None
+    if markets:
+        try:
+            from app.models.market_implied_poisson import (
+                build_fair_price_sheet,
+                extract_liquid_lines_from_sportybet,
+                solve_market_lambdas,
+            )
+            liq = extract_liquid_lines_from_sportybet(markets)
+            if liq["odds_1x2"] or liq["ou_odds"] or liq["spread_odds"]:
+                solved_re = solve_market_lambdas(
+                    odds_1x2=liq["odds_1x2"],
+                    ou_odds=liq["ou_odds"],
+                    spread_odds=liq["spread_odds"],
+                    rho=-0.08,
+                )
+                if solved_re.get("source") == "MARKET_IMPLIED_POISSON":
+                    exp_h_final = float(solved_re["lambda_home"])
+                    exp_a_final = float(solved_re["lambda_away"])
+                    fair_sheet = build_fair_price_sheet(exp_h_final, exp_a_final, rho=-0.08)
+                    if solved_re.get("has_directional_anchor"):
+                        p_draw = float(fair_sheet["1x2"]["draw"]["prob"])
+        except Exception as e:
+            logger.debug(f"[TicketReeditor] Market-implied Poisson note for {clean_id}: {e}")
+
     return {
         "event_id": clean_id,
         "h_odds": h_odds,
@@ -321,9 +363,10 @@ async def _fetch_live_event_intelligence(
         "is_heavy_favorite": is_heavy_favorite,
         "elo_gap": elo_gap,
         "draw_probability": p_draw,
-        "expected_home_goals": m_probs.get("expected_home_goals", 1.4),
-        "expected_away_goals": m_probs.get("expected_away_goals", 1.2),
-        "total_exp_goals": round(m_probs.get("expected_home_goals", 1.4) + m_probs.get("expected_away_goals", 1.2), 1),
+        "expected_home_goals": exp_h_final,
+        "expected_away_goals": exp_a_final,
+        "total_exp_goals": round(exp_h_final + exp_a_final, 2),
+        "fair_sheet": fair_sheet,
         "double_chance_fav": dc_fav,
         "team_over_fav": team_fav,
         "over_15": over15_cand,

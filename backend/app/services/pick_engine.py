@@ -24,6 +24,11 @@ from dataclasses import dataclass, field
 
 from app.predictions.live_calculator import calculate_matchiq_probabilities, get_team_rating
 from app.predictions.leg_odds_calculator import calculate_dynamic_leg_config
+from app.models.market_implied_poisson import (
+    build_fair_price_sheet,
+    extract_liquid_lines_from_sportybet,
+    solve_market_lambdas,
+)
 
 def classify_league_tier(comp_name: str, country: str = "") -> tuple[int, str]:
     """
@@ -465,9 +470,38 @@ class MatchIQPickEngine:
             elo_gap = probs_data.get("elo_gap", 0.0)
             tier_context = probs_data.get("tier_context", "COMPETITIVE")
 
+        # Upgrade expected goals & O/U probabilities with Market-Implied Dixon-Coles (lam_H, lam_A)
+        # while keeping H2H, recent form, Elo/archetype, and real-SportyBet-only gates intact
         raw_po15 = fixture.get("ai_prob_over_1_5") or probs_data.get("ai_prob_over_1_5", 78.0)
         po15 = raw_po15 if raw_po15 <= 1.0 else (raw_po15 / 100.0)
         raw_po25 = fixture.get("ai_prob_over_2_5") or probs_data.get("ai_prob_over_2_5", 52.0)
+
+        if self.use_live_odds:
+            try:
+                liq_m = extract_liquid_lines_from_sportybet(fixture.get("markets"), ev_summary=fixture)
+                liq_1x2 = liq_m["odds_1x2"] or ((h_odd, d_odd, a_odd) if (h_odd and d_odd and a_odd and h_odd > 1.01 and d_odd > 1.01 and a_odd > 1.01) else None)
+                liq_ou = list(liq_m["ou_odds"] or [])
+                if not liq_ou:
+                    for ol in (fixture.get("ou_lines") or []):
+                        if str(ol.get("line")) in ("1.5", "2.5", "3.5") and ol.get("over") and ol.get("under"):
+                            liq_ou.append((float(ol["line"]), float(ol["over"]), float(ol["under"])))
+                if liq_1x2 or liq_ou or liq_m["spread_odds"]:
+                    solved_mi = solve_market_lambdas(
+                        odds_1x2=liq_1x2,
+                        ou_odds=liq_ou,
+                        spread_odds=liq_m["spread_odds"],
+                        rho=-0.08,
+                    )
+                    if solved_mi.get("source") == "MARKET_IMPLIED_POISSON":
+                        mi_sheet = build_fair_price_sheet(solved_mi["lambda_home"], solved_mi["lambda_away"], rho=-0.08)
+                        probs_data["expected_home_goals"] = solved_mi["lambda_home"]
+                        probs_data["expected_away_goals"] = solved_mi["lambda_away"]
+                        probs_data["market_implied_sheet"] = mi_sheet
+                        if liq_ou:
+                            po15 = round(0.75 * mi_sheet["over_under"]["1.5"]["over_prob"] + 0.25 * po15, 4)
+                            raw_po25 = round((0.75 * mi_sheet["over_under"]["2.5"]["over_prob"] + 0.25 * (raw_po25 if raw_po25 <= 1.0 else raw_po25 / 100.0)) * 100.0, 2)
+            except Exception:
+                pass
         po25 = raw_po25 if raw_po25 <= 1.0 else (raw_po25 / 100.0)
 
 
@@ -1198,10 +1232,30 @@ class MatchIQPickEngine:
         archetype_info = detect_match_archetype(r_home, r_draw, r_away, ou_lines, home, away)
         archetype_type = archetype_info["archetype"]
 
-        # Expected Goals calculations from Poisson distribution
+        # Expected Goals: prefer Market-Implied Dixon-Coles (lam_H, lam_A) when live lines exist
         diff = elo_gap / 400.0
         exp_h = max(min(1.45 * (10.0 ** (diff * 0.75)), 3.8), 0.4)
         exp_a = max(min(1.15 * (10.0 ** (-diff * 0.75)), 3.5), 0.3)
+        try:
+            liq_all = extract_liquid_lines_from_sportybet(fixture.get("markets"), ev_summary=fixture)
+            liq_1x2 = liq_all["odds_1x2"] or ((r_home, r_draw, r_away) if not (abs(r_home - 2.5) < 1e-6 and abs(r_draw - 3.2) < 1e-6 and abs(r_away - 2.8) < 1e-6) else None)
+            liq_ou = list(liq_all["ou_odds"] or [])
+            if not liq_ou:
+                for ol in ou_lines:
+                    if str(ol.get("line")) in ("1.5", "2.5", "3.5") and ol.get("over") and ol.get("under"):
+                        liq_ou.append((float(ol["line"]), float(ol["over"]), float(ol["under"])))
+            if liq_1x2 or liq_ou or liq_all["spread_odds"]:
+                solved_all = solve_market_lambdas(
+                    odds_1x2=liq_1x2,
+                    ou_odds=liq_ou,
+                    spread_odds=liq_all["spread_odds"],
+                    rho=-0.08,
+                )
+                if solved_all.get("source") == "MARKET_IMPLIED_POISSON":
+                    exp_h = float(solved_all["lambda_home"])
+                    exp_a = float(solved_all["lambda_away"])
+        except Exception:
+            pass
 
         # Inspect real open markets from SportyBet
         raw_markets = fixture.get("markets") or []

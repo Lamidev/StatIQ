@@ -105,7 +105,12 @@ class GoalKicksService:
         mode = mode.upper()
         min_kickoff_ms, end_of_day_ms, today_only, horizon_desc = TimeHorizonService.get_horizon_bounds(time_horizon)
 
-        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
+        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        )
         curl_bin = shutil.which("curl")
         url = f"{cls.BASE_URL}/ng/factsCenter/wapConfigurableEventsByOrder"
         tournaments = []
@@ -424,7 +429,12 @@ class GoalKicksService:
         ]
 
         share_endpoint = f"{cls.BASE_URL}/ng/orders/share"
-        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
+        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        )
 
         def _curl_share() -> Tuple[Optional[str], Optional[str]]:
             curl_bin = shutil.which("curl")

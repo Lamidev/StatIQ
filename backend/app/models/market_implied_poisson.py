@@ -519,7 +519,7 @@ def scan_sportybet_mispricings(
     opportunities: List[Dict[str, Any]] = []
 
     def _check(market_name: str, selection: str, fair_p: float, offered_odds: float, m_id: str, o_id: str, spec: str):
-        if not fair_p or offered_odds <= 1.05 or offered_odds >= 12.0:
+        if not fair_p or offered_odds < 1.15 or offered_odds >= 12.0:
             return
         implied_p = 1.0 / offered_odds
         edge = fair_p - implied_p
@@ -612,3 +612,83 @@ def scan_sportybet_mispricings(
 
     opportunities.sort(key=lambda x: (-x["ev_pct"], -x["edge_pct"]))
     return opportunities
+
+
+def score_selection_from_fair_sheet(
+    fair_sheet: Optional[Dict[str, Any]],
+    market_name: str,
+    selection_name: str,
+    specifier: str = "",
+) -> Optional[float]:
+    """
+    Maps any standard SportyBet market/selection to its exact Dixon-Coles Fair Probability.
+    Returns None if the market is outside the goals score-grid (e.g. cards, corners, goal kicks).
+    """
+    if not fair_sheet:
+        return None
+    m = (market_name or "").strip().lower()
+    s = (selection_name or "").strip().lower()
+    spec = (specifier or "").strip().lower()
+
+    # 1st Half Over/Under
+    if "1st half" in m or "first half" in m:
+        lm = re.search(r"total=(\d+\.?\d*)", spec) or re.search(r"(\d+\.?\d*)", s)
+        if lm and lm.group(1) in ("0.5", "1.5"):
+            side = "over" if "over" in s else ("under" if "under" in s else "")
+            if side and f"{side}_{lm.group(1)}" in fair_sheet.get("first_half", {}):
+                return float(fair_sheet["first_half"][f"{side}_{lm.group(1)}"]["prob"])
+        return None
+
+    # Double Chance
+    if "double chance" in m:
+        if "1x" in s or "home or draw" in s:
+            return float(fair_sheet["double_chance"]["1X"]["prob"])
+        if "x2" in s or "draw or away" in s or "away or draw" in s:
+            return float(fair_sheet["double_chance"]["X2"]["prob"])
+        if "12" in s or "home or away" in s:
+            return float(fair_sheet["double_chance"]["12"]["prob"])
+
+    # Combos: Home/Away or Over 2.5
+    if "or over 2.5" in m or "or over 2.5" in s:
+        if "home" in m or "home" in s or "1" in s:
+            return float(fair_sheet["combos"]["home_or_over_2.5"]["prob"])
+        if "away" in m or "away" in s or "2" in s:
+            return float(fair_sheet["combos"]["away_or_over_2.5"]["prob"])
+
+    # BTTS / GG-NG
+    if "gg/ng" in m or "both teams to score" in m or "btts" in m:
+        if "yes" in s or s == "gg":
+            return float(fair_sheet["btts"]["yes"]["prob"])
+        if "no" in s or s == "ng":
+            return float(fair_sheet["btts"]["no"]["prob"])
+
+    # Team Total Goals
+    if ("home" in m or "away" in m) and ("over/under" in m or "total" in m or "goals" in m):
+        side = "home" if "home" in m else "away"
+        lm = re.search(r"total=(\d+\.?\d*)", spec) or re.search(r"(\d+\.?\d*)", s)
+        if lm and lm.group(1) in ("0.5", "1.5", "2.5") and "over" in s:
+            key = f"{side}_over_{lm.group(1)}"
+            if key in fair_sheet.get("team_goals", {}):
+                return float(fair_sheet["team_goals"][key]["prob"])
+
+    # Full-time Over/Under
+    if "over/under" in m or "total goals" in m:
+        if not any(bad in m for bad in ["corner", "card", "booking", "goal kick", "offside", "2nd half", "half"]):
+            lm = re.search(r"total=(\d+\.?\d*)", spec) or re.search(r"(\d+\.?\d*)", s)
+            if lm and lm.group(1) in fair_sheet.get("over_under", {}):
+                ou_row = fair_sheet["over_under"][lm.group(1)]
+                if "over" in s:
+                    return float(ou_row["over_prob"])
+                if "under" in s:
+                    return float(ou_row["under_prob"])
+
+    # 1X2
+    if "1x2" in m or "match result" in m:
+        if s in ("1", "home"):
+            return float(fair_sheet["1x2"]["home"]["prob"])
+        if s in ("x", "draw"):
+            return float(fair_sheet["1x2"]["draw"]["prob"])
+        if s in ("2", "away"):
+            return float(fair_sheet["1x2"]["away"]["prob"])
+
+    return None

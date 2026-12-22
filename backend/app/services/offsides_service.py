@@ -52,7 +52,7 @@ class OffsidesService:
     }
 
     # Goldilocks corridor for high-probability Offsides
-    MIN_SINGLE_ODDS: float = 1.12
+    MIN_SINGLE_ODDS: float = 1.15
     MAX_SINGLE_ODDS: float = 1.35
 
     @classmethod
@@ -105,7 +105,12 @@ class OffsidesService:
                     import shutil, subprocess, json, os
                     curl_bin = shutil.which("curl")
                     if curl_bin:
-                        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
+                        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        )
                         cmd = [
                             curl_bin, "-s", "-k",
                             "-H", "User-Agent: Mozilla/5.0 (Linux; Android 13; SM-S908B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
@@ -342,7 +347,12 @@ class OffsidesService:
         share_code = None
         share_url = None
         share_endpoint = f"{cls.BASE_URL}/ng/orders/share"
-        proxy_url = os.getenv("SPORTYBET_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "socks5h://127.0.0.1:9055"
+        proxy_url = (
+            os.getenv("SPORTYBET_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("HTTP_PROXY")
+            or ("socks5h://127.0.0.1:9055" if os.name != "nt" else None)
+        ) or "socks5h://127.0.0.1:9055"
 
         import shutil, subprocess, json
         curl_bin = shutil.which("curl")
