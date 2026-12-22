@@ -476,12 +476,14 @@ def extract_liquid_lines_from_sportybet(
                 spread_odds.append((hcp_val, oh, oa))
 
     # Fallback to event summary 1X2 if Market 1 was absent/suspended in raw_markets
+    # Ignore SportyBetIngestionService's synthetic placeholder (2.5, 3.0, 2.5)
     if odds_1x2 is None and isinstance(ev_summary, dict):
         try:
             eh = float(ev_summary.get("odds_home") or 0)
             ed = float(ev_summary.get("odds_draw") or 0)
             ea = float(ev_summary.get("odds_away") or 0)
-            if eh > 1.01 and ed > 1.01 and ea > 1.01:
+            is_placeholder = (abs(eh - 2.5) < 1e-6 and abs(ed - 3.0) < 1e-6 and abs(ea - 2.5) < 1e-6)
+            if not is_placeholder and eh > 1.01 and ed > 1.01 and ea > 1.01:
                 odds_1x2 = (eh, ed, ea)
         except (TypeError, ValueError):
             pass
