@@ -22,6 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.adapters.bookmaker_adapter import SportyBetAdapter
 from app.integrations.sportybet.client import SportyBetClient
+from app.models.market_implied_poisson import (
+    build_fair_price_sheet,
+    extract_liquid_lines_from_sportybet,
+    solve_market_lambdas,
+)
 from app.predictions.live_calculator import calculate_matchiq_probabilities
 from app.services.sportybet_ingestion import SportyBetIngestionService
 
@@ -394,7 +399,8 @@ class FirstHalfOver05Builder:
             if not ev_id:
                 return None
 
-            m68 = _extract_1h_over_05_from_markets(ev.get("markets"))
+            raw_m = ev.get("markets")
+            m68 = _extract_1h_over_05_from_markets(raw_m)
             if not m68:
                 async with sem:
                     details = await client.fetch_event_details(ev_id)
@@ -415,26 +421,38 @@ class FirstHalfOver05Builder:
             comp = str(ev.get("competition") or ev.get("tournament_name") or "Football")
             country = str(ev.get("country") or ev.get("category_name") or "")
 
-            # 4. Compute 1H Over 0.5 probability via MatchIQ live_calculator + FT O2.5 market signal
+            # 4. Compute 1H Over 0.5 probability via Market-Implied Dixon-Coles (lam_H, lam_A)
+            #    blended with live_calculator (falls back smoothly if liquid lines absent)
             probs = calculate_matchiq_probabilities(home, away)
-
-            # Poisson 1H goal probability from expected match goals + live_calculator HT O0.5
-            exp_h = float(probs.get("expected_home_goals") or 1.40)
-            exp_a = float(probs.get("expected_away_goals") or 1.20)
-            lam_total = exp_h + exp_a
-            ft_o25 = _estimate_ft_over25_odds(ev)
-            if ft_o25 and ft_o25 > 1.05:
-                # Blend market goal expectancy: O2.5 <= 1.70 implies ~3.0+ goals
-                market_lam = max(1.9, min(3.7, 2.65 + (1.85 - ft_o25) * 1.1))
-                lam_total = 0.55 * market_lam + 0.45 * lam_total
-
-            # League 1H pace factor
-            league_pace = 1.06 if league_score >= 100 else (1.03 if league_score >= 80 else 0.99)
-            lam_1h = lam_total * 0.455 * league_pace
-            poisson_1h_prob = 1.0 - math.exp(-lam_1h)
-            calc_ht_prob = float(probs.get("ai_prob_ht_over_0_5") or (poisson_1h_prob * 100.0)) / 100.0
-            blended_1h = 0.65 * poisson_1h_prob + 0.35 * calc_ht_prob
-            model_1h_prob = round(min(0.89, max(0.55, blended_1h)), 4)
+            league_pace = 1.04 if league_score >= 100 else (1.02 if league_score >= 80 else 0.99)
+            liquid = extract_liquid_lines_from_sportybet(raw_m)
+            if liquid["odds_1x2"] or liquid["ou_odds"] or liquid["spread_odds"]:
+                solved = solve_market_lambdas(
+                    odds_1x2=liquid["odds_1x2"],
+                    ou_odds=liquid["ou_odds"],
+                    spread_odds=liquid["spread_odds"],
+                    rho=-0.08,
+                )
+                sheet = build_fair_price_sheet(
+                    solved["lambda_home"] * league_pace,
+                    solved["lambda_away"] * league_pace,
+                    rho=-0.08,
+                )
+                mi_1h_prob = float(sheet["first_half"]["over_0.5"]["prob"])
+                calc_ht_prob = float(probs.get("ai_prob_ht_over_0_5") or (mi_1h_prob * 100.0)) / 100.0
+                model_1h_prob = round(min(0.89, max(0.55, 0.75 * mi_1h_prob + 0.25 * calc_ht_prob)), 4)
+            else:
+                exp_h = float(probs.get("expected_home_goals") or 1.40)
+                exp_a = float(probs.get("expected_away_goals") or 1.20)
+                lam_total = exp_h + exp_a
+                ft_o25 = _estimate_ft_over25_odds(ev)
+                if ft_o25 and ft_o25 > 1.05:
+                    market_lam = max(1.9, min(3.7, 2.65 + (1.85 - ft_o25) * 1.1))
+                    lam_total = 0.55 * market_lam + 0.45 * lam_total
+                lam_1h = lam_total * 0.455 * league_pace
+                poisson_1h_prob = 1.0 - math.exp(-lam_1h)
+                calc_ht_prob = float(probs.get("ai_prob_ht_over_0_5") or (poisson_1h_prob * 100.0)) / 100.0
+                model_1h_prob = round(min(0.89, max(0.55, 0.65 * poisson_1h_prob + 0.35 * calc_ht_prob)), 4)
 
             implied_prob = round(1.0 / odds_val, 4)
             edge = round(model_1h_prob - implied_prob, 4)

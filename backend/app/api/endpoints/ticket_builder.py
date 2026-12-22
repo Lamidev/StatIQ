@@ -2336,5 +2336,83 @@ async def build_first_half_over05_trio(req: BuildFirstHalfPortfolioRequest):
     )
 
 
+class FairPriceSheetRequest(BaseModel):
+    event_id: Optional[str] = None
+    odds_1x2: Optional[List[float]] = None  # [home, draw, away]
+    ou_odds: Optional[List[List[float]]] = None  # [[line, over, under], ...]
+    spread_odds: Optional[List[List[float]]] = None  # [[home_hcp, home_odds, away_odds], ...]
+    rho: float = -0.08
+    min_edge: float = 0.025
+    delta_home: float = 0.0  # Optional lineup-news lambda shock
+    delta_away: float = 0.0
+
+
+@router.post("/fair-price-sheet")
+async def get_market_implied_fair_price_sheet(req: FairPriceSheetRequest):
+    """
+    Market-Implied Dixon-Coles Fair Price Sheet & Mispricing Scanner.
+    Accepts either a live SportyBet event_id or explicit liquid odds, inverts (lambda_home, lambda_away),
+    prices all secondary/combo/1H markets from one unified score grid, and surfaces positive-EV mispricings.
+    """
+    from app.integrations.sportybet.client import SportyBetClient
+    from app.models.market_implied_poisson import (
+        build_fair_price_sheet,
+        extract_liquid_lines_from_sportybet,
+        scan_sportybet_mispricings,
+        simulate_lineup_shock,
+        solve_market_lambdas,
+    )
+
+    raw_markets = []
+    match_meta = {}
+    odds_1x2 = tuple(req.odds_1x2) if (req.odds_1x2 and len(req.odds_1x2) == 3) else None
+    ou_odds = [tuple(x) for x in (req.ou_odds or []) if len(x) == 3]
+    spread_odds = [tuple(x) for x in (req.spread_odds or []) if len(x) == 3]
+
+    if req.event_id:
+        client = SportyBetClient(region="ng", timeout=4.0)
+        try:
+            details = await client.fetch_event_details(req.event_id)
+        finally:
+            await client.close()
+        if details:
+            raw_markets = details.get("markets") or details.get("market") or []
+            match_meta = {
+                "event_id": req.event_id,
+                "home_team": details.get("homeTeamName"),
+                "away_team": details.get("awayTeamName"),
+                "tournament": ((details.get("sport") or {}).get("category") or {}).get("tournament", {}).get("name"),
+            }
+            liquid = extract_liquid_lines_from_sportybet(raw_markets)
+            odds_1x2 = odds_1x2 or liquid["odds_1x2"]
+            ou_odds = ou_odds or liquid["ou_odds"]
+            spread_odds = spread_odds or liquid["spread_odds"]
+
+    solved = solve_market_lambdas(
+        odds_1x2=odds_1x2,
+        ou_odds=ou_odds,
+        spread_odds=spread_odds,
+        rho=req.rho,
+    )
+    sheet = build_fair_price_sheet(solved["lambda_home"], solved["lambda_away"], rho=req.rho)
+    mispricings = scan_sportybet_mispricings(sheet, raw_markets, min_edge=req.min_edge) if raw_markets else []
+
+    shock = None
+    if abs(req.delta_home) > 1e-6 or abs(req.delta_away) > 1e-6:
+        shock = simulate_lineup_shock(
+            solved["lambda_home"], solved["lambda_away"],
+            delta_home=req.delta_home, delta_away=req.delta_away, rho=req.rho,
+        )
+
+    return {
+        "status": "SUCCESS",
+        "match": match_meta,
+        "lambda_fit": solved,
+        "fair_price_sheet": sheet,
+        "mispriced_markets": mispricings[:15],
+        "lineup_shock": shock,
+    }
+
+
 
 
