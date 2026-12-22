@@ -208,6 +208,7 @@ def solve_market_lambdas(
         "fit_rmse": round(rmse, 5),
         "overrounds": overrounds,
         "fair_1x2_input": f_1x2,
+        "has_directional_anchor": bool(f_1x2 or f_spread),
         "source": "MARKET_IMPLIED_POISSON",
     }
 
@@ -369,7 +370,10 @@ def simulate_lineup_shock(
     }
 
 
-def extract_liquid_lines_from_sportybet(raw_markets: Any) -> Dict[str, Any]:
+def extract_liquid_lines_from_sportybet(
+    raw_markets: Any,
+    ev_summary: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Extracts liquid 1X2 (Market 1), Main Over/Under (Market 18), and Asian Handicap (Market 16)
     from a SportyBet event's markets payload for lambda inversion.
@@ -399,21 +403,21 @@ def extract_liquid_lines_from_sportybet(raw_markets: Any) -> Dict[str, Any]:
         if mid == "1":
             oh = od = oa = None
             for oc in outcomes:
-                if oc.get("isActive", 1) != 1:
+                if str(oc.get("isActive", "1")) != "1":
                     continue
                 oid = str(oc.get("outcome_id") or oc.get("id") or "")
-                desc = str(oc.get("selection_name") or oc.get("desc") or "").lower()
+                desc = str(oc.get("selection_name") or oc.get("desc") or "").strip().lower()
                 try:
                     ov = float(oc.get("odds") or oc.get("oddsValue") or 0)
                 except (TypeError, ValueError):
                     ov = 0
                 if ov <= 1.01:
                     continue
-                if oid == "1" or desc == "home":
+                if oid == "1" or desc in ("home", "1"):
                     oh = ov
-                elif oid == "2" or desc == "draw":
+                elif oid == "2" or desc in ("draw", "x"):
                     od = ov
-                elif oid == "3" or desc == "away":
+                elif oid == "3" or desc in ("away", "2"):
                     oa = ov
             if oh and od and oa:
                 odds_1x2 = (oh, od, oa)
@@ -427,7 +431,7 @@ def extract_liquid_lines_from_sportybet(raw_markets: Any) -> Dict[str, Any]:
                 continue
             oo = ou = None
             for oc in outcomes:
-                if oc.get("isActive", 1) != 1:
+                if str(oc.get("isActive", "1")) != "1":
                     continue
                 oid = str(oc.get("outcome_id") or oc.get("id") or "")
                 desc = str(oc.get("selection_name") or oc.get("desc") or "").lower()
@@ -454,7 +458,7 @@ def extract_liquid_lines_from_sportybet(raw_markets: Any) -> Dict[str, Any]:
                 continue
             oh = oa = None
             for oc in outcomes:
-                if oc.get("isActive", 1) != 1:
+                if str(oc.get("isActive", "1")) != "1":
                     continue
                 oid = str(oc.get("outcome_id") or oc.get("id") or "")
                 desc = str(oc.get("selection_name") or oc.get("desc") or "").lower()
@@ -471,6 +475,17 @@ def extract_liquid_lines_from_sportybet(raw_markets: Any) -> Dict[str, Any]:
             if oh and oa:
                 spread_odds.append((hcp_val, oh, oa))
 
+    # Fallback to event summary 1X2 if Market 1 was absent/suspended in raw_markets
+    if odds_1x2 is None and isinstance(ev_summary, dict):
+        try:
+            eh = float(ev_summary.get("odds_home") or 0)
+            ed = float(ev_summary.get("odds_draw") or 0)
+            ea = float(ev_summary.get("odds_away") or 0)
+            if eh > 1.01 and ed > 1.01 and ea > 1.01:
+                odds_1x2 = (eh, ed, ea)
+        except (TypeError, ValueError):
+            pass
+
     # Keep the most balanced (closest to 2.0/2.0) main O/U and main Spread line
     if ou_odds:
         ou_odds.sort(key=lambda x: abs(x[1] - x[2]))
@@ -486,6 +501,7 @@ def scan_sportybet_mispricings(
     fair_sheet: Dict[str, Any],
     raw_markets: Any,
     min_edge: float = 0.025,
+    has_directional_anchor: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Compares live SportyBet secondary/combo/1H/BTTS/Team-Goal markets against the
@@ -534,7 +550,7 @@ def scan_sportybet_mispricings(
             outcomes = list(outcomes.values())
 
         for oc in outcomes:
-            if oc.get("isActive", 1) != 1:
+            if str(oc.get("isActive", "1")) != "1":
                 continue
             oid = str(oc.get("outcome_id") or oc.get("id") or "").strip()
             desc = str(oc.get("selection_name") or oc.get("desc") or "").strip()
@@ -561,8 +577,8 @@ def scan_sportybet_mispricings(
                     if key in fair_sheet["first_half"]:
                         _check("1st Half - Over/Under", desc or key, fair_sheet["first_half"][key]["prob"], ov, mid, oid, spec)
 
-            # Market 19 / 20: Home / Away Team Total Goals
-            elif mid in ("19", "20"):
+            # Market 19 / 20: Home / Away Team Total Goals (requires directional anchor)
+            elif mid in ("19", "20") and has_directional_anchor:
                 lm = re.search(r"total=(\d+\.?\d*)", spec)
                 if lm and lm.group(1) in ("0.5", "1.5", "2.5") and (oid == "12" or "over" in desc_l):
                     side = "home" if mid == "19" else "away"
@@ -570,16 +586,16 @@ def scan_sportybet_mispricings(
                     if t_key in fair_sheet["team_goals"]:
                         _check(f"{side.title()} Team Goals", f"Over {lm.group(1)}", fair_sheet["team_goals"][t_key]["prob"], ov, mid, oid, spec)
 
-            # Market 10: Double Chance
-            elif mid == "10":
+            # Market 10: Double Chance (requires directional anchor)
+            elif mid == "10" and has_directional_anchor:
                 dc_key = "1X" if (oid == "9" or "1x" in desc_l) else ("X2" if (oid == "11" or "x2" in desc_l) else ("12" if (oid == "10" or "12" in desc_l) else None))
                 if dc_key:
                     _check("Double Chance", dc_key, fair_sheet["double_chance"][dc_key]["prob"], ov, mid, oid, spec)
 
-            # Market 854 / 858: Home/Away or Over 2.5
-            elif mid == "854" and "total=2.5" in spec and (oid == "74" or desc_l == "yes"):
+            # Market 854 / 858: Home/Away or Over 2.5 (requires directional anchor)
+            elif mid == "854" and has_directional_anchor and "total=2.5" in spec and (oid == "74" or desc_l == "yes"):
                 _check("Home or Over 2.5", "Yes", fair_sheet["combos"]["home_or_over_2.5"]["prob"], ov, mid, oid, spec)
-            elif mid == "858" and "total=2.5" in spec and (oid == "74" or desc_l == "yes"):
+            elif mid == "858" and has_directional_anchor and "total=2.5" in spec and (oid == "74" or desc_l == "yes"):
                 _check("Away or Over 2.5", "Yes", fair_sheet["combos"]["away_or_over_2.5"]["prob"], ov, mid, oid, spec)
 
             # Market 18: Alt Over/Under lines

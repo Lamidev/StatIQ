@@ -425,7 +425,7 @@ class FirstHalfOver05Builder:
             #    blended with live_calculator (falls back smoothly if liquid lines absent)
             probs = calculate_matchiq_probabilities(home, away)
             league_pace = 1.04 if league_score >= 100 else (1.02 if league_score >= 80 else 0.99)
-            liquid = extract_liquid_lines_from_sportybet(raw_m)
+            liquid = extract_liquid_lines_from_sportybet(raw_m, ev_summary=ev)
             if liquid["odds_1x2"] or liquid["ou_odds"] or liquid["spread_odds"]:
                 solved = solve_market_lambdas(
                     odds_1x2=liquid["odds_1x2"],

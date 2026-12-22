@@ -2395,7 +2395,16 @@ async def get_market_implied_fair_price_sheet(req: FairPriceSheetRequest):
         rho=req.rho,
     )
     sheet = build_fair_price_sheet(solved["lambda_home"], solved["lambda_away"], rho=req.rho)
-    mispricings = scan_sportybet_mispricings(sheet, raw_markets, min_edge=req.min_edge) if raw_markets else []
+    mispricings = (
+        scan_sportybet_mispricings(
+            sheet,
+            raw_markets,
+            min_edge=req.min_edge,
+            has_directional_anchor=solved.get("has_directional_anchor", True),
+        )
+        if raw_markets
+        else []
+    )
 
     shock = None
     if abs(req.delta_home) > 1e-6 or abs(req.delta_away) > 1e-6:
