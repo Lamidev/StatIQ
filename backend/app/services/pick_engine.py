@@ -1900,7 +1900,8 @@ class MatchIQPickEngine:
             seen_fixtures: set = set()
             seen_leagues: Dict[str, int] = {}
             seen_markets: Dict[str, int] = {}
-            max_per_market_type = max(2, (target_legs_count // 2) + 1)
+            # Strict Market Diversity Cap: at most ~30% (max 3) of legs from any single market family
+            max_per_market_type = max(2, min(3, math.ceil(target_legs_count * 0.30)))
 
             if target_mode == "ODDS":
                 candidate_combo = []
